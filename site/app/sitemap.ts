@@ -7,7 +7,7 @@ export const dynamic = "force-static";
 
 // Every page in both languages, each listing the other as an alternate.
 export default function sitemap(): MetadataRoute.Sitemap {
-  const paths = ["/", ...docSlugs.map((slug) => `/docs/${slug}/`)];
+  const paths = ["/", "/providers/", ...docSlugs.map((slug) => (slug ? `/docs/${slug}/` : "/docs/"))];
   return paths.flatMap((path) => {
     const languages = { en: site + path, "zh-CN": site + localePath("zh", path) };
     return (["en", "zh"] as const).map((lang) => ({

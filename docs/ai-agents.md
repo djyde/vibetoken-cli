@@ -1,107 +1,50 @@
-# AI agents and scripts
+# AI agents
 
 [中文](zh-CN/ai-agents.md)
 
-`vibetoken` is designed to be driven by programs. This page is the contract: what goes where, what the output looks like, and how to retry without paying twice.
+Claude Code, Codex, Cursor, and other assistants that can run commands use imgplug well, because its commands, output, and exit codes are the same for every provider. An agent that learns them once can use any provider you install.
+
+## Let the agent set it up
+
+The **Install with your assistant** button on the [home page](https://vt-cli.lutaonan.com/) copies a prompt for your agent. The agent installs imgplug, asks you to add a provider and log in yourself, and adds the instructions below to its own notes.
 
 ## Give your agent the CLI
 
 Paste this into your agent's instructions, such as `AGENTS.md` or `CLAUDE.md`:
 
 ```markdown
-## Generating media with vibetoken
+## Generating media with imgplug
 
-Use the `vibetoken` CLI to generate images, video, 3D models, and speech.
+Use the `imgplug` CLI to generate images, video, and speech.
 
 - Always pass `--json -q`. Results are JSON on stdout; errors are JSON on stderr.
-- Find a model with `vibetoken models list --modality <image|video|audio|3d> --json`,
-  then read its options with `vibetoken models schema <model> --json`.
-- Pass model options as `-P field=value`. Preview a paid request with `--dry-run`.
-- Generate a UUID and pass it as `--client-request-id` on every `create`. If the command
-  fails with exit code 9 (network) or 5 (rate limited), rerun it with the same id; it is
-  never charged twice.
-- For video and 3D, use `--no-wait`, then `vibetoken <kind> wait <id> --json -q`.
-  Exit code 8 means the task is still running: run `wait` again.
-- Add `--dir <path>` to download results; the JSON then lists local paths in `downloaded`.
-- Run `vibetoken commands --json` for every command and flag.
+- Models are `provider:model`. List them with `imgplug models list --kind <image|video|speech> --json`,
+  and read the flags a model accepts with `imgplug models show <provider:model> --json`.
+- Use only the flags in the model's `supports`. Common ones: `--aspect 16:9`, `--size 2K`,
+  `--resolution 720p`, `--duration 5`, `--ref <url-or-file>` (repeatable), `--first-frame`.
+- Preview a request with `--dry-run`; it sends nothing and costs nothing.
+- Add `-o <dir>` to save results; the JSON then lists local paths in `outputs[].file`.
+- For video, pass `--no-wait`, then run `imgplug task wait <task> --json -q -o <dir>`.
+  Exit code 8 means the task is still running: run `task wait` again.
+- Exit code 2 means a flag or value was wrong and nothing was sent: fix it from `models show`.
+- Exit code 9 after submitting means the request may have reached the provider. Do not
+  resubmit; tell the user, since a second submit may be charged.
+- If a provider is missing (`provider ... is not installed`) or has no key (exit code 3), ask
+  the user to run `imgplug provider add <name>` and `imgplug provider login <name>` themselves.
+  Never ask them to paste an API key into the chat.
 ```
 
 The full English docs are also available as one file at <https://vt-cli.lutaonan.com/llms.txt>.
 
-## Output
-
-| Stream | Without `--json` | With `--json` |
-| - | - | - |
-| stdout | Results as text | Results as one JSON value |
-| stderr | Progress and errors | Progress and `{"error": {...}}` |
-
-Add `-q` to silence progress. Set `VIBETOKEN_OUTPUT=json` to make JSON the default.
-
-A finished generation, with `--dir`:
-
-```json
-{
-  "id": "88f86396-34fa-4641-9b25-3905f452ec1a",
-  "object": "image.generation",
-  "status": "success",
-  "model": "bytedance/seedream-5.0-flash",
-  "data": [{ "url": "https://…/0.jpg", "output_format": "jpeg", "size": "1024x1024" }],
-  "usage": { "cost": 0.084 },
-  "downloaded": ["out/88f86396-34fa-4641-9b25-3905f452ec1a-0.jpg"]
-}
-```
-
-`status` is `pending`, `success`, or `failed`. `downloaded` appears only when files were saved.
-
-An error:
-
-```json
-{"error": {"exit_code": 4, "status": 404, "message": "HTTP 404: Generation not found (request_id …)", "request_id": "…"}}
-```
-
-`status` and `request_id` are present when the API returned the error.
-
-## Exit codes
-
-| Code | Meaning | What to do |
-| - | - | - |
-| 0 | Success | |
-| 1 | Other error | Read the message |
-| 2 | Invalid arguments or parameters | Fix the command; check `models schema` |
-| 3 | Missing or invalid API key | See [Authentication](authentication.md) |
-| 4 | Not found | Check the id or model |
-| 5 | Rate limited | Wait, then retry with the same `--client-request-id` |
-| 6 | Insufficient balance or credit limit | Top up; retrying won't help |
-| 7 | Generation failed | Not charged; change the prompt or options |
-| 8 | Timed out waiting | The task is still running; run `wait <id>` |
-| 9 | Network error | Retry with the same `--client-request-id` |
-| 130 | Interrupted | The task is still running; run `wait <id>` |
-
-## Retry without paying twice
-
-Every `create` and `audio speech` sends an idempotency key. Reusing the key returns the original task instead of starting a new one, so a retry is never charged twice.
-
-Choose the key yourself so you still have it if the connection drops before you get a task id:
+## Discover what is available
 
 ```sh
-key=$(uuidgen)
-vibetoken video create -m bytedance/seedance-2-t2v "a cat" --client-request-id "$key" --no-wait --json -q
+imgplug provider list --json                   # installed providers and where their keys come from
+imgplug models list --json                     # every model
+imgplug models show <provider:model> --json    # the flags one model accepts
+imgplug <command> --help                       # one command, as text
 ```
 
-To recover the task later:
+## Output and errors
 
-```sh
-vibetoken video find "$key" --json
-```
-
-If `find` exits with code 4, the request never arrived; run `create` again with the same key.
-
-## Discover commands
-
-```sh
-vibetoken commands --json               # every command, flag, and example
-vibetoken models schema <model> --json  # the options a model accepts
-vibetoken <command> --help              # one command, as text
-```
-
-For an endpoint without a dedicated command, `vibetoken api <path>` sends an authenticated request and prints the response.
+The JSON shapes and exit codes the instructions above refer to are in [Output and exit codes](output.md).

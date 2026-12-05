@@ -2,45 +2,74 @@
 
 [中文](zh-CN/authentication.md)
 
-Every command except `models` needs a VibeToken API key. Create one at <https://vibetoken.cn/api-key>; keys start with `sk-rb-`.
+Each provider has its own API key, from that vendor's dashboard. imgplug stores it in your system keychain and sends it only to that provider.
 
-## Save your key
+## Save a key
 
-```sh
-vibetoken auth login
-```
-
-Paste the key and press Enter. `vibetoken` checks it, then stores it in the system keychain: macOS Keychain, Windows Credential Manager, or Secret Service on Linux. On systems without a keychain, it is saved to a config file that only you can read.
-
-If `VIBETOKEN_API_KEY` is already set, press Enter without typing to save that key.
-
-| Option | Effect |
-| - | - |
-| `--storage` | `auto` (default: keychain, else file), `keyring`, or `file` |
-| `--no-verify` | Save the key without checking it |
-
-The key can also come from stdin, for example `pbpaste | vibetoken auth login`.
-
-## Use a key without saving it
-
-In CI, containers, and agent sandboxes, set an environment variable instead:
+Install the provider first, then log in:
 
 ```sh
-export VIBETOKEN_API_KEY=sk-rb-...
+imgplug provider add vibetoken
+imgplug provider login vibetoken
 ```
 
-`vibetoken` uses the first key it finds, in this order:
+Paste the key at the hidden prompt. To pass it from a script, pipe it in:
 
-1. `--api-key` flag
-2. `VIBETOKEN_API_KEY` environment variable
-3. System keychain
-4. Config file
+```sh
+echo "$KEY" | imgplug provider login vibetoken
+```
 
-## Check or remove the key
+The key goes into the system keychain: macOS Keychain, Windows Credential Manager, or Secret Service on Linux. Where there is no keychain, or with `--file`, it goes into the config file, readable only by you:
 
-| Command | Does |
-| - | - |
-| `vibetoken auth status` | Show which key is in use, where it came from, and its spending and limit |
-| `vibetoken auth logout` | Remove the saved key from the keychain and config file |
+```sh
+imgplug provider login vibetoken --file
+```
 
-`auth status` exits with code 3 when no key is configured, so scripts can check for one before doing any work.
+## Where keys come from
+
+For each request imgplug looks for the provider's key in this order:
+
+1. `IMGPLUG_<NAME>_KEY`, such as `IMGPLUG_GRSAI_KEY`; for `my-vendor` it is `IMGPLUG_MY_VENDOR_KEY`.
+2. The variable the plugin names in `auth.env`, if any. LaoZhang reads `LAOZHANG_API_KEY`.
+3. The system keychain.
+4. The config file.
+
+`imgplug provider list` shows where each provider's key comes from:
+
+```text
+NAME         TITLE         BASE URL                 KEY
+grsai        Grsai         https://grsaiapi.com     keyring
+laozhang     LaoZhang API  https://api.laozhang.ai  env
+vibetoken *  VibeToken     https://vibetoken.cn     keyring
+```
+
+## In CI
+
+Set the environment variable from your CI secrets instead of logging in:
+
+```sh
+export IMGPLUG_VIBETOKEN_KEY="$VIBETOKEN_API_KEY"
+imgplug image -m vibetoken:bytedance/seedream-5.0-flash "a fox" -o out/
+```
+
+See [Scripts and CI](ci.md).
+
+## With an AI assistant
+
+Log in yourself, in your own terminal. Don't paste an API key into a chat with an assistant; the setup prompt on the home page tells the assistant to ask you to run `provider login` instead.
+
+## Remove a key
+
+```sh
+imgplug provider logout vibetoken
+```
+
+`imgplug provider remove <name>` also deletes the key, along with the plugin.
+
+## Errors
+
+A missing or rejected key exits with code 3:
+
+```text
+error: no API key for vibetoken: run `imgplug provider login vibetoken` or set $IMGPLUG_VIBETOKEN_KEY
+```

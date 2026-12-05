@@ -1,16 +1,16 @@
 # GoReleaser config: https://goreleaser.com/customization/
 version: 2
 
-project_name: vibetoken
+project_name: imgplug
 
 before:
   hooks:
     - go mod tidy
 
 builds:
-  - id: vibetoken
-    main: ./cmd/vibetoken
-    binary: vibetoken
+  - id: imgplug
+    main: ./cmd/imgplug
+    binary: imgplug
     env:
       - CGO_ENABLED=0
     goos: [linux, darwin, windows]
@@ -21,7 +21,7 @@ builds:
       - -s -w -X main.version={{ .Version }}
 
 archives:
-  - id: vibetoken
+  - id: imgplug
     formats: [tar.gz]
     format_overrides:
       - goos: windows

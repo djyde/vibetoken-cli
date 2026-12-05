@@ -1,0 +1,73 @@
+schema = 1
+name = "laozhang"
+title = "LaoZhang API"
+base_url = "https://api.laozhang.ai"
+currency = "USD"
+
+[hosts]
+vip = "https://api-vip.laozhang.ai"
+alt = "https://api2.laozhang.ai"
+
+[auth]
+type = "bearer"
+env = "LAOZHANG_API_KEY"
+key_url = "https://api.laozhang.ai/token"
+
+# MiniMax H3 is the only non-standard API; the other models use built-in ones.
+[apis.hailuo]
+submit = "POST /hailuo/v2/video_generation"
+poll = "GET /hailuo/v2/query/video_generation/{{.ID}}"
+poll_every = "10s"
+media = "url"   # input files must be public URLs
+body = '''
+{
+  "model": {{json .Model}},
+  "content": [
+    {"type": "text", "text": {{json .Prompt}}},
+    {{with .FirstFrame}}{"type": "image_url", "role": "first_frame", "image_url": {"url": {{json .URL}}}},{{end}}
+    {{with .LastFrame}}{"type": "image_url", "role": "last_frame", "image_url": {"url": {{json .URL}}}},{{end}}
+    {{range .Refs}}{"type": "image_url", "role": "reference_image", "image_url": {"url": {{json .URL}}}},{{end}}
+  ],
+  "resolution": {{json (upper .Resolution)}},
+  "duration": {{json .Duration}},
+  "ratio": {{json .Aspect}},
+}
+'''
+
+[apis.hailuo.result]
+id = "task_id"
+status = "task.status"
+done = ["succeeded"]
+failed = ["failed"]
+outputs = "task.content.url"
+error = "task.error.message"
+
+[[models]]
+id = "MiniMax-H3"
+kind = "video"
+api = "hailuo"
+supports = { aspect = ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "adaptive"], resolution = ["768p", "2k"], duration = "4..15", first_frame = true, last_frame = true, ref = 9 }
+
+[[models]]
+id = "gemini-nano-banana-2.1"
+kind = "image"
+api = "gemini"
+supports = { aspect = ["1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"], size = ["1K", "2K", "4K"], ref = 14 }
+
+[[models]]
+id = "gemini-3-pro-image"
+kind = "image"
+api = "gemini"
+supports = { aspect = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"], size = ["1K", "2K", "4K"], ref = 14 }
+
+[[models]]
+id = "gpt-image-2.6-flare-vip"
+kind = "image"
+api = "openai-images"
+supports = { size = true, ref = 16 }
+
+[[models]]
+id = "muse-video"
+kind = "video"
+api = "openai-videos"
+supports = { duration = ["5", "8", "10"], first_frame = true }

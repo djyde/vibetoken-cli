@@ -1,0 +1,84 @@
+schema = 1
+name = "vibetoken"
+title = "VibeToken"
+base_url = "https://vibetoken.cn"
+currency = "CNY"
+
+[auth]
+type = "bearer"
+key_url = "https://vibetoken.cn/api-key"
+
+# One API serves images and videos; the path follows the model's kind.
+[apis.generations]
+submit = "POST /v1/{{.Kind}}s/generations"
+poll = "GET /v1/{{.Kind}}s/generations/{{.ID}}"
+idempotency = "Idempotency-Key"   # duplicate submits are dropped, so retries are safe
+body = '''
+{
+  "model": {{json .Model}},
+  "prompt": {{json .Prompt}},
+  "negative_prompt": {{json .Negative}},
+  {{if or .FirstFrame .Refs}}"image_urls": [
+    {{with .FirstFrame}}{{json (or .URL .DataURI)}},{{end}}
+    {{range .Refs}}{{json (or .URL .DataURI)}},{{end}}
+  ],{{end}}
+  {{with .LastFrame}}{{json (default "last_frame_url" $.Fields.last_frame)}}: {{json (or .URL .DataURI)}},{{end}}
+  // Models name some fields differently; catalog.detail reports the name.
+  {{json (default "aspect_ratio" .Fields.aspect)}}: {{json .Aspect}},
+  {{json (default "generate_audio" .Fields.audio)}}: {{json .Audio}},
+  "size": {{json .Size}},
+  "resolution": {{json .Resolution}},
+  "duration": {{json .Duration}},
+  "n": {{json .N}},
+  "seed": {{json .Seed}},
+}
+'''
+
+[apis.generations.result]
+id = "id"
+status = "status"
+done = ["success"]
+failed = ["failed", "fail", "error", "cancelled", "canceled"]
+outputs = "data[].url"
+error = "error_message"
+cost = "usage.cost"
+
+[catalog]
+get = "/v1/models"
+items = "data"
+kind = "modality"
+kinds = { audio = "speech" }
+apis = { image = "generations", video = "generations", speech = "openai-speech" }
+
+# Read a model's parameter schema when it is used, and translate it.
+[catalog.detail]
+get = "/api/v1/models/{{.ID}}"
+template = '''
+{{$f := .parameter_schema.fields}}
+{
+  "supports": {
+    {{with or $f.aspect_ratio $f.ratio}}"aspect": {{json .rules.values}},{{end}}
+    {{with $f.size}}"size": {{json .rules.values}},{{end}}
+    {{with $f.resolution}}"resolution": {{json .rules.values}},{{end}}
+    {{with $f.duration}}{{with .rules}}"duration": {{if .values}}{{json .values}}{{else}}"{{.min}}..{{.max}}"{{end}},{{end}}{{end}}
+    {{if $f.n}}"n": true,{{end}}
+    {{if $f.seed}}"seed": true,{{end}}
+    {{if or $f.generate_audio $f.audio $f.sound}}"audio": true,{{end}}
+    {{with $f.image_urls}}{{if eq (print $.task) "image-to-video"}}"first_frame": true,{{else}}"ref": {{json (default true .max_items)}},{{end}}{{end}}
+    {{if or $f.last_frame_url $f.end_image}}"last_frame": true,{{end}}
+    {{with $f.voice}}"voice": {{json .rules.values}},{{end}}
+    {{if $f.speed}}"speed": true,{{end}}
+    {{with $f.response_format}}"format": {{json .rules.values}},{{end}}
+  },
+  "fields": {
+    {{if $f.ratio}}"aspect": "ratio",{{end}}
+    {{if $f.end_image}}"last_frame": "end_image",{{end}}
+    {{if $f.audio}}"audio": "audio",{{else if $f.sound}}"audio": "sound",{{end}}
+  },
+}
+'''
+
+[balance]
+get = "/api/v1/billing/balance"
+amount = "available"
+currency = "currency"

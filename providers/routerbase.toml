@@ -1,0 +1,9 @@
+schema = 1
+extends = "vibetoken"   # the same backend, deployed outside China
+name = "routerbase"
+title = "RouterBase"
+base_url = "https://routerbase.com"
+currency = "USD"
+
+[auth]
+key_url = "https://routerbase.com/api-key"

@@ -7,7 +7,7 @@ const ogImage = {
   url: "/og.jpg",
   width: 1200,
   height: 630,
-  alt: "vibetoken: the CLI for VibeToken",
+  alt: "imgplug: one CLI for every image, video, and speech API",
 };
 
 const locales = { en: "en_US", zh: "zh_CN" } as const;
@@ -26,7 +26,7 @@ export function pageMetadata(lang: Lang, path: string, title: string, descriptio
     },
     openGraph: {
       type: "website",
-      siteName: "vibetoken-cli",
+      siteName: "imgplug",
       title,
       description,
       url,

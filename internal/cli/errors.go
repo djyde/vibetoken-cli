@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/djyde/vibetoken-cli/internal/api"
+	"github.com/djyde/vibetoken-cli/internal/config"
+	"github.com/djyde/vibetoken-cli/internal/gen"
+	"github.com/djyde/vibetoken-cli/internal/httpx"
 )
 
 // Exit codes. They are part of the CLI's contract for scripts and agents.
@@ -26,29 +28,28 @@ const (
 	ExitInterrupted        = 130
 )
 
-type usageError struct{ err error }
+func usageErr(err error) error { return &gen.UsageError{Msg: err.Error()} }
 
-func (e *usageError) Error() string { return e.err.Error() }
-func (e *usageError) Unwrap() error { return e.err }
+func usagef(format string, args ...any) error { return gen.Usagef(format, args...) }
 
-func usageErr(err error) error { return &usageError{err} }
+// authError reports a missing credential before any request is sent.
+type authError struct{ msg string }
 
-func usagef(format string, args ...any) error { return usageErr(fmt.Errorf(format, args...)) }
+func (e *authError) Error() string { return e.msg }
 
-// generationFailedError reports a generation that finished with status failed.
-type generationFailedError struct{ gen *api.Generation }
+// generationFailedError reports a task that finished with status failed.
+type generationFailedError struct{ task *gen.Task }
 
 func (e *generationFailedError) Error() string {
-	msg := e.gen.ErrorMessage
+	msg := e.task.Error
 	if msg == "" {
 		msg = "no error message"
 	}
-	return fmt.Sprintf("generation %s %s: %s", e.gen.ID, e.gen.Status, msg)
+	return fmt.Sprintf("task %s failed: %s", e.task.ID, msg)
 }
 
-// waitTimeoutError reports a wait that ended before the generation finished.
+// waitTimeoutError reports a wait that ended before the task finished.
 type waitTimeoutError struct {
-	kind        api.Kind
 	id          string
 	interrupted bool
 }
@@ -58,15 +59,15 @@ func (e *waitTimeoutError) Error() string {
 	if e.interrupted {
 		why = "stopped waiting for"
 	}
-	return fmt.Sprintf("%s generation %s; it keeps running on the server. Resume with: vibetoken %s wait %s", why, e.id, e.kind.Name, e.id)
+	return fmt.Sprintf("%s task %s; it keeps running on the provider. Resume with: %s task wait %s", why, e.id, config.App, e.id)
 }
 
 func exitCode(err error) int {
 	var (
-		ue  *usageError
-		ae  *api.APIError
-		aue *api.AuthError
-		ne  *api.NetworkError
+		ue  *gen.UsageError
+		ae  *httpx.APIError
+		aue *authError
+		ne  *httpx.NetworkError
 		gfe *generationFailedError
 		wte *waitTimeoutError
 	)
@@ -94,8 +95,6 @@ func exitCode(err error) int {
 			return ExitRateLimited
 		case ae.Status == http.StatusPaymentRequired || ae.Code == "insufficient_quota":
 			return ExitInsufficientCredit
-		case ae.Status == 501:
-			return ExitGenerationFailed
 		case ae.Status == http.StatusBadRequest || ae.Status == http.StatusUnprocessableEntity:
 			return ExitUsage
 		}
@@ -109,21 +108,25 @@ func exitCode(err error) int {
 // isCobraUsageError matches argument errors cobra returns without a type.
 func isCobraUsageError(err error) bool {
 	msg := err.Error()
-	return strings.HasPrefix(msg, "required flag(s)") || strings.HasPrefix(msg, "unknown command") ||
-		strings.HasPrefix(msg, "if any flags in the group")
+	for _, p := range []string{"required flag(s)", "unknown command", "unknown flag", "unknown shorthand flag", "invalid argument", "flag needs an argument", "accepts ", "requires at least"} {
+		if strings.HasPrefix(msg, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) reportError(err error) int {
-	if errors.Is(err, api.ErrDryRun) {
+	if errors.Is(err, httpx.ErrDryRun) {
 		return ExitOK
 	}
 	code := exitCode(err)
 	if a.printer != nil && a.printer.IsJSON() {
 		body := map[string]any{"message": err.Error(), "exit_code": code}
-		var ae *api.APIError
+		var ae *httpx.APIError
 		if errors.As(err, &ae) {
 			body["status"] = ae.Status
-			for k, v := range map[string]string{"type": ae.Type, "code": ae.Code, "request_id": ae.RequestID, "generation_id": ae.GenerationID} {
+			for k, v := range map[string]string{"type": ae.Type, "code": ae.Code, "request_id": ae.RequestID} {
 				if v != "" {
 					body[k] = v
 				}
@@ -131,12 +134,11 @@ func (a *App) reportError(err error) int {
 		}
 		var gfe *generationFailedError
 		if errors.As(err, &gfe) {
-			body["generation_id"] = gfe.gen.ID
-			body["status"] = gfe.gen.Status
+			body["task"] = gfe.task
 		}
 		var wte *waitTimeoutError
 		if errors.As(err, &wte) {
-			body["generation_id"] = wte.id
+			body["task_id"] = wte.id
 		}
 		enc := json.NewEncoder(a.Err)
 		enc.SetEscapeHTML(false)
@@ -151,21 +153,21 @@ func (a *App) reportError(err error) int {
 }
 
 func hintFor(err error) string {
-	var ae *api.APIError
-	if !errors.As(err, &ae) {
-		return ""
-	}
+	var ae *httpx.APIError
+	var ne *httpx.NetworkError
 	switch {
-	case ae.Status == http.StatusUnauthorized:
-		return "check your API key: vibetoken auth status"
-	case ae.Status == http.StatusForbidden:
-		return "the key is disabled, expired, over its credit limit, or not allowed on this route (management keys sk-rb-prov-… cannot generate)"
+	case errors.As(err, &ne) && !ne.Retried:
+		return "the provider may have accepted the request anyway; check its dashboard before submitting again, or you may be charged twice"
+	case !errors.As(err, &ae):
+		return ""
+	case ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden:
+		return "check the provider's API key: " + config.App + " provider login <name>"
 	case ae.Status == http.StatusPaymentRequired:
-		return "top up at https://vibetoken.cn/billing, or check your key's credit limit: vibetoken auth status"
+		return "top up your balance with the provider"
 	case ae.Status == http.StatusTooManyRequests:
-		return "rate limited (default 20 requests per 10s per key); wait and retry"
+		return "rate limited; wait and retry"
 	case ae.Status == http.StatusBadRequest || ae.Status == http.StatusUnprocessableEntity:
-		return "see the model's accepted parameters: vibetoken models schema <model>"
+		return "see what the model accepts: " + config.App + " models show <provider>:<model>"
 	}
 	return ""
 }

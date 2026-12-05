@@ -2,12 +2,12 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"mime"
 	"net/http"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -15,28 +15,21 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/djyde/vibetoken-cli/internal/api"
+	"github.com/djyde/vibetoken-cli/internal/config"
+	"github.com/djyde/vibetoken-cli/internal/engine"
+	"github.com/djyde/vibetoken-cli/internal/gen"
+	"github.com/djyde/vibetoken-cli/internal/httpx"
 )
 
-var kindTitles = map[string]string{"image": "image", "video": "video", "3d": "3D model", "audio": "audio"}
-
-func withArticle(s string) string {
-	if strings.ContainsRune("aeiou", rune(s[0])) {
-		return "an " + s
-	}
-	return "a " + s
-}
-
-// waitOpts controls how a command waits for and saves a generation.
+// waitOpts controls how a command waits for and saves a task.
 type waitOpts struct {
 	noWait   bool
 	timeout  time.Duration
 	interval time.Duration
-	dir      string
+	out      string
 }
 
 func (w *waitOpts) register(f *pflag.FlagSet, withNoWait bool) {
@@ -44,336 +37,406 @@ func (w *waitOpts) register(f *pflag.FlagSet, withNoWait bool) {
 		f.BoolVar(&w.noWait, "no-wait", false, "return right after submitting, without waiting for the result")
 	}
 	f.DurationVar(&w.timeout, "timeout", 20*time.Minute, "how long to wait for the result")
-	f.DurationVar(&w.interval, "poll-interval", 0, "time between status checks (default 3s for images and audio, 5s for video and 3D)")
-	f.StringVarP(&w.dir, "dir", "d", "", "download result files into this directory")
+	f.DurationVar(&w.interval, "poll-interval", 0, "time between status checks (default: the provider's, or 3s for images and 5s for video)")
+	f.StringVarP(&w.out, "out", "o", "", "save results into this directory, or to this file when there is one result (default: print URLs; inline results go to the current directory)")
 }
 
-func (a *App) newGenCmd(k api.Kind) *cobra.Command {
-	title := kindTitles[k.Name]
-	cmd := &cobra.Command{
-		Use:   k.Name,
-		Short: fmt.Sprintf("Generate %ss (%s)", title, k.Path),
-		Long: fmt.Sprintf(`Generate %ss. Generation is asynchronous: "create" submits a task and,
-by default, waits for it and prints the result URLs. Result files are kept
-for 7 days; pass --dir to download them.
-
-Each create sends an Idempotency-Key, so retries never double-bill. If the
-connection drops, find the task with "find <client-request-id>".`, title),
-	}
-	cmd.AddCommand(a.newGenCreateCmd(k), a.newGenGetCmd(k), a.newGenWaitCmd(k), a.newGenFindCmd(k))
-	return cmd
-}
-
-type genCreateOpts struct {
-	model, prompt, negative, aspect, resolution, callback, requestID string
-	images                                                           []string
-	duration                                                         float64
-	n                                                                int
-	body                                                             bodyFlags
+type genOpts struct {
+	model, prompt, negative, aspect, size, resolution, voice, format string
+	firstFrame, lastFrame                                            string
+	refs                                                             []string
+	duration, n, seed                                                int
+	speed                                                            float64
+	audio                                                            bool
 	wait                                                             waitOpts
 }
 
-func (a *App) newGenCreateCmd(k api.Kind) *cobra.Command {
-	var o genCreateOpts
+func (a *App) newGenCmds() []*cobra.Command {
+	return []*cobra.Command{a.newGenCmd(gen.KindImage), a.newGenCmd(gen.KindVideo), a.newGenCmd(gen.KindSpeech)}
+}
+
+func (a *App) newGenCmd(kind string) *cobra.Command {
+	var o genOpts
+	short := map[string]string{
+		gen.KindImage:  "Generate images",
+		gen.KindVideo:  "Generate a video",
+		gen.KindSpeech: "Turn text into speech",
+	}[kind]
 	examples := map[string]string{
-		"image": `  vibetoken image create -m bytedance/seedream-4.0 "a red apple on a white table" -P size=2K --dir ./out
-  vibetoken image create -m bytedance/seedream-4.0-edit -p "make it watercolor" --image ./photo.jpg
-  vibetoken image create -m bytedance/seedream-4.0 -p "a fox" --no-wait --json`,
-		"video": `  vibetoken video create -m bytedance/seedance-2-t2v -p "a cat playing piano" --duration 5 -P ratio=16:9
-  vibetoken video create -m kuaishou/kling-v4-i2v -p "camera slowly zooms out" --image first.png --dir ./out`,
-		"3d": `  vibetoken 3d create -m tripo/h3.1-text-to-3d -p "a ceramic teapot, matte blue glaze" --dir ./models
-  vibetoken 3d create -m tripo/p1-image-to-3d --image ./bottle.png -P face_limit=5000`,
-	}
+		gen.KindImage: `  ` + config.App + ` image -m vibetoken:bytedance/seedream-5.0-flash "a red apple" --aspect 16:9 -o out/
+  ` + config.App + ` image -m grsai:nano-banana-2.1 "make it watercolor" --ref photo.jpg --size 2K`,
+		gen.KindVideo: `  ` + config.App + ` video -m vibetoken:bytedance/seedance-2-t2v "a cat playing piano" --duration 5 --aspect 16:9
+  ` + config.App + ` video -m laozhang:MiniMax-H3 "camera zooms out" --first-frame https://example.com/a.png --resolution 768p --duration 6`,
+		gen.KindSpeech: `  ` + config.App + ` speech -m vibetoken:minimax/speech-2.8-hd "你好" --voice English_Graceful_Lady -o hello.mp3`,
+	}[kind]
 	cmd := &cobra.Command{
-		Use:   "create [prompt...]",
-		Short: fmt.Sprintf("Submit %s generation and wait for the result", withArticle(kindTitles[k.Name])),
-		Long: fmt.Sprintf(`Submit %s generation and wait for the result.
+		Use:   kind + " [prompt...]",
+		Short: short,
+		Long: short + `. The flags are the same for every provider; a model rejects the
+ones it does not support before anything is sent. See what a model takes:
 
-Options differ by model. Common ones have flags; pass any other field with
--P key=value or --body. See a model's fields with:
+  ` + config.App + ` models show <provider>:<model>
 
-  vibetoken models schema <model>
-
---image accepts URLs or local files (sent inline as data: URIs).`, withArticle(kindTitles[k.Name])),
-		Example: examples[k.Name],
+Pass the prompt as arguments, with --prompt, or as - to read stdin. Input
+files (--ref, --first-frame, --last-frame) are URLs or local files.`,
+		Example: examples,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.runGenCreate(cmd, k, args, &o)
+			return a.runGen(cmd, kind, args, &o)
 		},
 	}
 	f := cmd.Flags()
-	f.StringVarP(&o.model, "model", "m", "", "model id (required)")
-	f.StringVarP(&o.prompt, "prompt", "p", "", "text prompt (or pass it as arguments)")
-	f.StringArrayVarP(&o.images, "image", "i", nil, "input image for image_urls: URL or local file (repeatable)")
-	f.StringVar(&o.negative, "negative-prompt", "", "what to leave out")
-	switch k {
-	case api.KindImage:
+	f.StringVarP(&o.model, "model", "m", "", "provider:model (required)")
+	f.StringVarP(&o.prompt, "prompt", "p", "", "prompt, or - for stdin")
+	switch kind {
+	case gen.KindImage:
+		f.StringVar(&o.aspect, "aspect", "", "aspect ratio W:H, such as 16:9, or auto")
+		f.StringVar(&o.size, "size", "", "image size: 1K, 2K, 4K, or WIDTHxHEIGHT")
 		f.IntVarP(&o.n, "n", "n", 0, "number of images")
-		f.StringVar(&o.aspect, "aspect-ratio", "", "aspect ratio, such as 1:1 or 16:9")
-		f.StringVar(&o.resolution, "resolution", "", "resolution, such as 1K, 2K or 4K")
-	case api.KindVideo:
-		f.Float64Var(&o.duration, "duration", 0, "duration in seconds")
-		f.StringVar(&o.aspect, "aspect-ratio", "", "aspect ratio, such as 16:9 (Seedance uses -P ratio=...)")
-		f.StringVar(&o.resolution, "resolution", "", "resolution, such as 720p or 1080p")
+		f.IntVar(&o.seed, "seed", 0, "random seed")
+		f.StringVar(&o.negative, "negative", "", "what to leave out")
+		f.StringArrayVar(&o.refs, "ref", nil, "reference image: URL or file (repeatable)")
+	case gen.KindVideo:
+		f.StringVar(&o.aspect, "aspect", "", "aspect ratio W:H, such as 16:9")
+		f.StringVar(&o.resolution, "resolution", "", "resolution: 480p, 720p, 1080p, 2k, 4k")
+		f.IntVar(&o.duration, "duration", 0, "length in whole seconds")
+		f.IntVar(&o.seed, "seed", 0, "random seed")
+		f.StringVar(&o.negative, "negative", "", "what to leave out")
+		f.BoolVar(&o.audio, "audio", false, "generate a soundtrack (--audio=false to turn it off)")
+		f.StringVar(&o.firstFrame, "first-frame", "", "first frame image: URL or file")
+		f.StringVar(&o.lastFrame, "last-frame", "", "last frame image: URL or file")
+		f.StringArrayVar(&o.refs, "ref", nil, "reference image: URL or file (repeatable)")
+	case gen.KindSpeech:
+		f.StringVar(&o.voice, "voice", "", "voice id")
+		f.Float64Var(&o.speed, "speed", 0, "speaking speed, such as 1.2")
+		f.StringVar(&o.format, "format", "", "audio format, such as mp3 or wav")
 	}
-	f.StringVar(&o.callback, "callback-url", "", "HTTPS URL that receives the result when the task finishes")
-	f.StringVar(&o.requestID, "client-request-id", "", "idempotency key (default: a new UUID); reuse it to retry safely")
-	o.body.register(f)
-	o.wait.register(f, true)
+	o.wait.register(f, kind != gen.KindSpeech)
 	_ = cmd.MarkFlagRequired("model")
 	return cmd
 }
 
-func (a *App) runGenCreate(cmd *cobra.Command, k api.Kind, args []string, o *genCreateOpts) error {
-	body, err := o.body.build(a.In)
+func (a *App) runGen(cmd *cobra.Command, kind string, args []string, o *genOpts) error {
+	prov, modelID, err := a.splitModel(o.model)
 	if err != nil {
 		return err
 	}
-	body["model"] = o.model
-	prompt := firstNonEmpty(o.prompt, strings.Join(args, " "))
+	in, err := a.buildInput(cmd, kind, args, o)
+	if err != nil {
+		return err
+	}
+	e, err := a.engine(prov, false)
+	if err != nil {
+		return err
+	}
+	ctx := cmd.Context()
+	m, err := e.Model(ctx, modelID)
+	if err != nil {
+		return err
+	}
+	if err := e.Validate(m, in); err != nil {
+		return err
+	}
+	if err := a.requireKey(e); err != nil {
+		return err
+	}
+	t, err := e.Submit(ctx, m, in)
+	if err != nil {
+		return err
+	}
+	t.ID, t.Created, t.Host = config.NewTaskID(), time.Now().UTC(), a.cfg.Hosts[prov]
+	if !t.Done() {
+		a.printer.Infof("submitted %s task %s (remote id %s)", kind, t.ID, t.RemoteID)
+	}
+	return a.finish(ctx, e, t, &o.wait)
+}
+
+func (a *App) buildInput(cmd *cobra.Command, kind string, args []string, o *genOpts) (*gen.Input, error) {
+	in := &gen.Input{Kind: kind, Negative: o.negative, Aspect: o.aspect, Size: o.size, Resolution: o.resolution, Voice: o.voice, Format: o.format}
+	prompt := o.prompt
+	if prompt == "" {
+		prompt = strings.Join(args, " ")
+	} else if len(args) > 0 {
+		return nil, usagef("pass the prompt as arguments or with --prompt, not both")
+	}
 	if prompt == "-" {
-		if prompt, err = a.readStdin(); err != nil {
-			return err
-		}
-	}
-	if prompt != "" {
-		body["prompt"] = prompt
-	}
-	if len(o.images) > 0 {
-		refs, err := mediaRefs(o.images)
+		b, err := io.ReadAll(a.In)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("read stdin: %w", err)
 		}
-		body["image_urls"] = refs
+		prompt = strings.TrimRight(string(b), "\n")
 	}
-	set := func(flag, key string, v any) {
-		if cmd.Flags().Changed(flag) {
-			body[key] = v
+	if strings.TrimSpace(prompt) == "" {
+		return nil, usagef("a prompt is required")
+	}
+	in.Prompt = prompt
+	f := cmd.Flags()
+	intFlag := func(name string, v int) *int {
+		if f.Changed(name) {
+			return &v
+		}
+		return nil
+	}
+	in.Duration, in.N, in.Seed = intFlag("duration", o.duration), intFlag("n", o.n), intFlag("seed", o.seed)
+	if f.Changed("audio") {
+		in.Audio = &o.audio
+	}
+	if f.Changed("speed") {
+		in.Speed = &o.speed
+	}
+	if in.Resolution != "" {
+		in.Resolution = strings.ToLower(in.Resolution)
+	}
+	if in.Aspect != "" && in.Aspect != "auto" && in.Aspect != "adaptive" {
+		w, h, ok := strings.Cut(in.Aspect, ":")
+		if !ok || w == "" || h == "" {
+			return nil, usagef("--aspect must be W:H, such as 16:9")
 		}
 	}
-	set("negative-prompt", "negative_prompt", o.negative)
-	set("n", "n", o.n)
-	set("aspect-ratio", "aspect_ratio", o.aspect)
-	set("resolution", "resolution", o.resolution)
-	set("duration", "duration", o.duration)
-	set("callback-url", "callback_url", o.callback)
-
-	key := firstNonEmpty(o.requestID, stringField(body, "client_request_id"), uuid.NewString())
-	delete(body, "client_request_id") // the header carries it
-
-	g, err := a.client.CreateGeneration(cmd.Context(), k, body, key)
-	if err != nil {
-		return err
-	}
-	a.printer.Infof("submitted %s generation %s (client_request_id %s)", k.Name, g.ID, key)
-	if o.wait.noWait {
-		return a.printGeneration(g, nil)
-	}
-	return a.finishGeneration(cmd.Context(), k, g, &o.wait)
-}
-
-func (a *App) newGenGetCmd(k api.Kind) *cobra.Command {
-	var dir string
-	cmd := &cobra.Command{
-		Use:     "get <id>",
-		Short:   fmt.Sprintf("Show %s generation's status and result", withArticle(kindTitles[k.Name])),
-		Example: fmt.Sprintf("  vibetoken %s get f47ac10b-58cc-4372-a567-0e02b2c3d479 --json", k.Name),
-		Args:    exactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			g, err := a.client.GetGeneration(cmd.Context(), k, args[0])
-			if err != nil {
-				return err
-			}
-			return a.saveAndPrint(cmd.Context(), g, dir)
-		},
-	}
-	cmd.Flags().StringVarP(&dir, "dir", "d", "", "download result files into this directory when the generation succeeded")
-	return cmd
-}
-
-func (a *App) newGenWaitCmd(k api.Kind) *cobra.Command {
-	var w waitOpts
-	cmd := &cobra.Command{
-		Use:     "wait <id>",
-		Short:   fmt.Sprintf("Wait for %s generation to finish", withArticle(kindTitles[k.Name])),
-		Example: fmt.Sprintf("  vibetoken %s wait f47ac10b-58cc-4372-a567-0e02b2c3d479 --dir ./out", k.Name),
-		Args:    exactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			g, err := a.client.GetGeneration(cmd.Context(), k, args[0])
-			if err != nil {
-				return err
-			}
-			return a.finishGeneration(cmd.Context(), k, g, &w)
-		},
-	}
-	w.register(cmd.Flags(), false)
-	return cmd
-}
-
-func (a *App) newGenFindCmd(k api.Kind) *cobra.Command {
-	return &cobra.Command{
-		Use:   "find <client-request-id>",
-		Short: "Find the generation created with an idempotency key",
-		Long: `Find the generation created with an idempotency key (client_request_id),
-for example after a dropped connection. Exit code 4 (not found) means the
-request never reached VibeToken: retry create with the same --client-request-id.`,
-		Args: exactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			g, err := a.client.FindGeneration(cmd.Context(), k, args[0])
-			if err != nil {
-				return err
-			}
-			return a.printGeneration(g, nil)
-		},
-	}
-}
-
-// finishGeneration waits for g, downloads its files, and prints it.
-func (a *App) finishGeneration(ctx context.Context, k api.Kind, g *api.Generation, w *waitOpts) error {
-	if !g.Done() {
-		if !a.flagQuiet {
-			a.printer.Infof("waiting for %s (Ctrl-C stops waiting; the task keeps running; resume with `vibetoken %s wait %s`)", g.ID, k.Name, g.ID)
+	for _, d := range []struct {
+		name string
+		v    *int
+	}{{"duration", in.Duration}, {"n", in.N}} {
+		if d.v != nil && *d.v <= 0 {
+			return nil, usagef("--%s must be positive", d.name)
 		}
-		waitCtx, cancel := context.WithTimeout(ctx, w.timeout)
-		defer cancel()
-		start := time.Now()
-		tty := a.stderrIsTerminal()
-		last := g.Status
-		var err error
-		g, err = a.client.WaitGeneration(waitCtx, k, g, w.interval, func(next *api.Generation) {
-			if a.flagQuiet {
-				return
-			}
-			if tty {
-				fmt.Fprintf(a.Err, "\r  %s %s", next.Status, time.Since(start).Round(time.Second))
-			} else if next.Status != last {
-				a.printer.Infof("  %s after %s", next.Status, time.Since(start).Round(time.Second))
-			}
-			last = next.Status
-		})
-		if tty && !a.flagQuiet {
-			fmt.Fprintln(a.Err)
+	}
+	media := func(ref string) (*gen.Media, error) {
+		if ref == "" {
+			return nil, nil
 		}
+		m, err := gen.NewMedia(ref)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				return &waitTimeoutError{kind: k, id: g.ID}
-			}
-			if errors.Is(err, context.Canceled) {
-				return &waitTimeoutError{kind: k, id: g.ID, interrupted: true}
-			}
-			return err
+			return nil, usageErr(err)
 		}
+		return m, nil
 	}
-	return a.saveAndPrint(ctx, g, w.dir)
-}
-
-func (a *App) saveAndPrint(ctx context.Context, g *api.Generation, dir string) error {
-	var files []string
-	if dir != "" && g.Status == api.StatusSuccess {
-		var err error
-		if files, err = a.download(ctx, g, dir); err != nil {
-			return err
-		}
-	}
-	if err := a.printGeneration(g, files); err != nil {
-		return err
-	}
-	if g.Failed() {
-		return &generationFailedError{gen: g}
-	}
-	return nil
-}
-
-// printGeneration prints g. In JSON mode it prints the API's object, adding
-// "downloaded" with local paths when files were saved.
-func (a *App) printGeneration(g *api.Generation, files []string) error {
-	if a.printer.IsJSON() {
-		if len(files) == 0 {
-			return a.printer.JSON(g.Raw)
-		}
-		var m map[string]any
-		if err := json.Unmarshal(g.Raw, &m); err != nil {
-			return err
-		}
-		m["downloaded"] = files
-		return a.printer.JSON(m)
-	}
-	cost := ""
-	if g.Usage != nil && g.Usage.Cost != nil {
-		cost = formatNumber(*g.Usage.Cost)
-	} else if g.Status == api.StatusSuccess {
-		cost = "pending settlement"
-	}
-	a.printer.KV([][2]string{
-		{"id", g.ID},
-		{"status", g.Status},
-		{"model", g.Model},
-		{"cost", cost},
-		{"error", g.ErrorMessage},
-	})
-	for i, f := range g.Data {
-		line := f.URL
-		if f.Kind != "" {
-			line += "  (" + f.Kind + ")"
-		}
-		if i < len(files) {
-			line += "  -> " + files[i]
-		}
-		fmt.Fprintln(a.Out, line)
-	}
-	return nil
-}
-
-// download saves every result file of g into dir as <id>-<name>.
-func (a *App) download(ctx context.Context, g *api.Generation, dir string) ([]string, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	var err error
+	if in.FirstFrame, err = media(o.firstFrame); err != nil {
 		return nil, err
 	}
-	var paths []string
-	for i, f := range g.Data {
-		name := f.Name
-		if name == "" {
-			if u, err := url.Parse(f.URL); err == nil {
-				name = path.Base(u.Path)
-			}
-		}
-		if name == "" || name == "/" || name == "." {
-			name = strconv.Itoa(i)
-		}
-		p := filepath.Join(dir, g.ID+"-"+filepath.Base(name))
-		if err := downloadFile(ctx, f.URL, p); err != nil {
-			return paths, fmt.Errorf("download %s: %w", f.URL, err)
-		}
-		a.printer.Infof("saved %s", p)
-		paths = append(paths, p)
+	if in.LastFrame, err = media(o.lastFrame); err != nil {
+		return nil, err
 	}
-	return paths, nil
+	for _, r := range o.refs {
+		m, err := media(r)
+		if err != nil {
+			return nil, err
+		}
+		in.Refs = append(in.Refs, m)
+	}
+	return in, nil
 }
 
-func downloadFile(ctx context.Context, src, dst string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
-	if err != nil {
+// finish records the task, waits for it unless told not to, saves its
+// results, and prints it.
+func (a *App) finish(ctx context.Context, e *engine.Engine, t *gen.Task, w *waitOpts) error {
+	if err := a.saveInline(t, w.out); err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
+	if err := config.SaveTask(t); err != nil {
+		a.printer.Infof("warning: could not record task %s: %v", t.ID, err)
+	}
+	if !t.Done() && !w.noWait {
+		var err error
+		if t, err = a.wait(ctx, e, t, w); err != nil {
+			return err
+		}
+	}
+	if t.Status == gen.StatusSucceeded && w.out != "" {
+		if err := a.download(ctx, e, t, w.out); err != nil {
+			return err
+		}
+		_ = config.SaveTask(t)
+	}
+	if err := a.printTask(t); err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	if t.Status == gen.StatusFailed {
+		return &generationFailedError{t}
 	}
-	tmp := dst + ".part"
-	f, err := os.Create(tmp)
+	return nil
+}
+
+func (a *App) wait(ctx context.Context, e *engine.Engine, t *gen.Task, w *waitOpts) (*gen.Task, error) {
+	interval := w.interval
+	if interval <= 0 {
+		interval = e.PollInterval(t)
+	}
+	a.printer.Infof("waiting for %s (Ctrl-C stops waiting; the task keeps running; resume with `%s task wait %s`)", t.ID, config.App, t.ID)
+	waitCtx, cancel := context.WithTimeout(ctx, w.timeout)
+	defer cancel()
+	start := time.Now()
+	for !t.Done() {
+		if err := httpx.Sleep(waitCtx, interval); err != nil {
+			return t, a.waitErr(ctx, t, err)
+		}
+		next, err := e.Poll(waitCtx, t)
+		if err != nil {
+			if waitCtx.Err() != nil {
+				return t, a.waitErr(ctx, t, waitCtx.Err())
+			}
+			return t, err
+		}
+		if next.Status != t.Status || next.Done() {
+			a.printer.Infof("%s: %s after %s", t.ID, next.Status, time.Since(start).Round(time.Second))
+		}
+		t = next
+		if err := a.saveInline(t, w.out); err != nil {
+			return t, err
+		}
+		_ = config.SaveTask(t)
+	}
+	return t, nil
+}
+
+func (a *App) waitErr(ctx context.Context, t *gen.Task, err error) error {
+	if ctx.Err() != nil {
+		return &waitTimeoutError{id: t.ID, interrupted: true}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &waitTimeoutError{id: t.ID}
+	}
+	return err
+}
+
+// saveInline writes results that came back as data, which the task record
+// cannot hold, to files.
+func (a *App) saveInline(t *gen.Task, out string) error {
+	n := 0
+	for i := range t.Outputs {
+		if t.Outputs[i].Data != nil {
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	if out == "" {
+		out = "."
+	}
+	for i := range t.Outputs {
+		o := &t.Outputs[i]
+		if o.Data == nil {
+			continue
+		}
+		p, err := outPath(out, t, i, len(t.Outputs), ext(o.MIME, ""))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(p, o.Data, 0o644); err != nil {
+			return err
+		}
+		o.File, o.Data = p, nil
+		a.printer.Infof("saved %s", p)
+	}
+	return nil
+}
+
+func (a *App) download(ctx context.Context, e *engine.Engine, t *gen.Task, out string) error {
+	for i := range t.Outputs {
+		o := &t.Outputs[i]
+		if o.URL == "" || o.File != "" {
+			continue
+		}
+		resp, err := e.Client.Open(ctx, o.URL, o.Auth)
+		if err != nil {
+			return fmt.Errorf("download %s: %w", o.URL, err)
+		}
+		mt := o.MIME
+		if mt == "" {
+			mt = strings.SplitN(resp.Header.Get("Content-Type"), ";", 2)[0]
+		}
+		p, err := outPath(out, t, i, len(t.Outputs), ext(mt, o.URL))
+		if err == nil {
+			err = saveBody(p, resp)
+		}
+		resp.Body.Close()
+		if err != nil {
+			return err
+		}
+		o.File = p
+		a.printer.Infof("saved %s", p)
+	}
+	return nil
+}
+
+func saveBody(p string, resp *http.Response) error {
+	f, err := os.Create(p)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(f, resp.Body); err != nil {
 		f.Close()
-		os.Remove(tmp)
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
+	return f.Close()
+}
+
+// outPath is out itself when it names a file and there is one result,
+// otherwise <out>/<task>-<i><ext>.
+func outPath(out string, t *gen.Task, i, total int, extension string) (string, error) {
+	if total == 1 && filepath.Ext(out) != "" {
+		if fi, err := os.Stat(out); err != nil || !fi.IsDir() {
+			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+				return "", err
+			}
+			return out, nil
+		}
 	}
-	return os.Rename(tmp, dst)
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return "", err
+	}
+	name := t.ID
+	if total > 1 {
+		name += fmt.Sprintf("-%d", i+1)
+	}
+	return filepath.Join(out, name+extension), nil
+}
+
+func ext(mimeType, rawURL string) string {
+	if rawURL != "" {
+		if e := path.Ext(strings.SplitN(rawURL, "?", 2)[0]); len(e) > 1 && len(e) <= 5 {
+			return e
+		}
+	}
+	switch mimeType {
+	case "image/jpeg":
+		return ".jpg"
+	case "audio/mpeg":
+		return ".mp3"
+	}
+	if exts, _ := mime.ExtensionsByType(mimeType); len(exts) > 0 {
+		return exts[0]
+	}
+	return ".bin"
+}
+
+func (a *App) printTask(t *gen.Task) error {
+	if a.printer.IsJSON() {
+		return a.printer.JSON(t)
+	}
+	pairs := [][2]string{{"task", t.ID}, {"provider", t.Provider}, {"model", t.Model}, {"status", t.Status}, {"remote_id", t.RemoteID}}
+	if t.Cost != nil {
+		pairs = append(pairs, [2]string{"cost", money(fmt.Sprint(t.Cost.Amount)) + " " + t.Cost.Currency})
+	}
+	pairs = append(pairs, [2]string{"error", t.Error})
+	a.printer.KV(pairs)
+	for _, o := range t.Outputs {
+		switch {
+		case o.File != "":
+			fmt.Fprintln(a.Out, o.File)
+		case o.URL != "":
+			fmt.Fprintln(a.Out, o.URL)
+		}
+	}
+	return nil
+}
+
+// money trims float noise such as 0.08399999999999999 to 8 decimals.
+func money(s string) string {
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return s
+	}
+	return strconv.FormatFloat(math.Round(f*1e8)/1e8, 'f', -1, 64)
 }

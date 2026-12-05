@@ -8,5 +8,11 @@
   "assets": { "directory": "./out", "binding": "ASSETS" },
   // Bundle install.sh and install.ps1 from the repository root as strings.
   "rules": [{ "type": "Text", "globs": ["**/*.sh", "**/*.ps1"], "fallthrough": true }],
-  "routes": [{ "pattern": "vt-cli.lutaonan.com", "custom_domain": true }]
+  "routes": [{ "pattern": "vt-cli.lutaonan.com", "custom_domain": true }],
+  // With routes set, workers.dev is off, and preview URLs follow it unless enabled here.
+  // They give each pull request build its own *.workers.dev URL.
+  "preview_urls": true,
+  // Pull request builds run `wrangler preview`, which requires this block. Previews need no
+  // settings of their own: the Worker only serves static assets.
+  "previews": {}
 }

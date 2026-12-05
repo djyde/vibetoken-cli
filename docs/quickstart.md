@@ -2,47 +2,57 @@
 
 [中文](zh-CN/quickstart.md)
 
-Go from a fresh install to your first generated image in about a minute. You need `vibetoken` [installed](../README.md#install) and a VibeToken account.
+From install to your first image in four commands. This page uses the VibeToken provider; every other provider works the same way.
 
-## 1. Log in
-
-Create an API key at <https://vibetoken.cn/api-key>, then save it:
+## 1. Install
 
 ```sh
-vibetoken auth login
+curl -fsSL https://vt-cli.lutaonan.com/install.sh | bash
 ```
 
-Paste the key when asked. It is stored in your system keychain, so you only do this once. See [Authentication](authentication.md) for CI and other options.
+On Windows, and for other options, see [Installation](installation.md).
 
-## 2. Pick a model
+## 2. Add a provider
 
-```console
-$ vibetoken models list --modality image
-ID                                 MODALITY  PROVIDER   PRICE (CNY)
-bytedance/seedream-4.0             image     ByteDance  0.2000 / generation
-bytedance/seedream-5.0-flash       image     ByteDance  0.1200 / generation
-…
+imgplug itself knows no vendor. A provider plugin tells it how to call one. Install the official VibeToken plugin:
+
+```sh
+imgplug provider add vibetoken
 ```
 
-The `ID` column is what you pass to `-m`.
+Other official plugins are `routerbase`, `grsai`, and `laozhang`. You can also install a plugin from a file or URL; see [Using providers](providers.md).
 
-## 3. Generate
+## 3. Save the API key
 
-```console
-$ vibetoken image create -m bytedance/seedream-5.0-flash "a red apple on a white table" --dir ./out
-  success 9s
-saved out/88f86396-34fa-4641-9b25-3905f452ec1a-0.jpg
-id:      88f86396-34fa-4641-9b25-3905f452ec1a
-status:  success
-model:   bytedance/seedream-5.0-flash
-cost:    0.084
-https://vibetoken-media.oss-cn-beijing.aliyuncs.com/…/0.jpg  -> out/88f86396-…-0.jpg
+```sh
+imgplug provider login vibetoken
 ```
 
-The command submits the task, waits for it to finish, and downloads the result into `./out`.
+Paste the key at the hidden prompt. It goes into the system keychain, one entry per provider. In CI, set `IMGPLUG_VIBETOKEN_KEY` instead; see [Authentication](authentication.md).
 
-## Next steps
+## 4. Generate
 
-- [Models and parameters](models.md): set size, aspect ratio, duration, and any other option a model accepts.
-- [Generating](generating.md): video, 3D, speech, and tasks that take minutes.
-- [AI agents and scripts](ai-agents.md): JSON output, exit codes, and safe retries.
+```sh
+imgplug image -m vibetoken:bytedance/seedream-5.0-flash "a red apple on a white table" --aspect 1:1 -o out/
+```
+
+`-m` names the provider and the model, separated by a colon. imgplug submits the task, waits for it, and saves the image into `out/`:
+
+```text
+submitted image task 272c496cf2cc (remote id 5d3d823c-…)
+272c496cf2cc: succeeded after 13s
+saved out/272c496cf2cc.jpg
+task:       272c496cf2cc
+provider:   vibetoken
+model:      bytedance/seedream-5.0-flash
+status:     succeeded
+cost:       0.084 CNY
+out/272c496cf2cc.jpg
+```
+
+## Next
+
+- Find models and see which flags each one takes: `imgplug models list`, then `imgplug models show <provider>:<model>`. See [Models and parameters](models.md).
+- Switch providers without changing anything else: `-m grsai:nano-banana-2.1`.
+- Make video and speech: [Video](video.md), [Speech](speech.md).
+- Connect a vendor that has no plugin yet: [Writing a provider](writing-providers.md).

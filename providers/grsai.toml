@@ -1,0 +1,47 @@
+schema = 1
+name = "grsai"
+title = "Grsai"
+base_url = "https://grsaiapi.com"
+currency = "credits"
+
+[hosts]
+cn = "https://grsai.dakka.com.cn"
+
+[auth]
+type = "bearer"
+key_url = "https://grsai.ai/zh/dashboard/api-keys"
+
+[apis.generate]
+submit = "POST /v1/api/generate"
+poll = "GET /v1/api/result?id={{urlquery .RawID}}"
+body = '''
+{
+  "model": {{json .Model}},
+  "prompt": {{json .Prompt}},
+  {{with .Refs}}"images": [{{range .}}{{json (or .URL .Base64)}},{{end}}],{{end}}
+  "aspectRatio": {{json .Aspect}},
+  "imageSize": {{json .Size}},
+  "replyType": "async",
+}
+'''
+
+[apis.generate.result]
+id = "id"
+status = "status"
+done = ["succeeded"]
+failed = ["failed", "violation"]
+outputs = "results[].url"
+error = "error"
+cost = "usage.credits"
+
+[[models]]
+id = "nano-banana-2.1"
+kind = "image"
+api = "generate"
+supports = { aspect = ["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "5:4", "4:5", "21:9", "1:4", "4:1", "1:8", "8:1"], size = ["1K", "2K", "4K"], ref = 14 }
+
+[[models]]
+id = "nano-banana-pro"
+kind = "image"
+api = "generate"
+supports = { aspect = ["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "5:4", "4:5", "21:9"], size = ["1K", "2K", "4K"], ref = 14 }

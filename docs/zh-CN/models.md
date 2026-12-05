@@ -2,61 +2,71 @@
 
 [English](../models.md)
 
-每个模型支持的参数都不一样。这一页讲怎么找模型、查它支持什么参数，以及怎么传参数。
+每个模型都属于一个 provider，并声明它接受哪些参数。imgplug 在发送任何请求之前，都会按这份声明检查你的命令。
 
-> 暂不支持对话补全（chat completion）类模型。
+## 指定模型
 
-## 找模型
-
-```sh
-vibetoken models list --modality image
-```
-
-`ID` 那一列就是传给 `-m` 的值。
-
-| 选项 | 作用 |
-| - | - |
-| `--modality` | 只看 `image`、`video`、`audio` 或 `3d` 模型 |
-| `--provider` | 只看某个提供方，比如 `ByteDance` 或 `Kuaishou` |
-| `--search` | 只看 id、名称或别名包含所有关键词的模型 |
-
-`vibetoken models popular` 列出推荐模型。
-
-## 查模型支持的参数
-
-```console
-$ vibetoken models schema bytedance/seedream-4.0
-FIELD         TYPE    REQUIRED  DEFAULT  ALLOWED
-prompt        text    required           max length 2000
-aspect_ratio  enum    optional  "auto"   auto|1:1|4:3|3:4|16:9|9:16|3:2|2:3|21:9
-n             number  optional  1        1..15; integer
-size          enum    optional  "2K"     1K|2K|4K
-```
-
-`models get <model>` 显示模型的目录信息，`models pricing <model>` 显示完整价格。
-
-## 传参数
-
-常用参数在 `create` 上有专门的选项，其余的用 `-P` 或 `--body` 传。
-
-| 选项 | 设置的字段 | 示例 |
-| - | - | - |
-| `--aspect-ratio` | `aspect_ratio` | `--aspect-ratio 16:9` |
-| `--resolution` | `resolution`（图像、视频） | `--resolution 1080p` |
-| `--duration` | `duration`，单位秒（视频） | `--duration 5` |
-| `-n` | `n`，图片数量 | `-n 4` |
-| `--negative-prompt` | `negative_prompt` | `--negative-prompt "text, watermark"` |
-| `-P field=value` | 任意字段，可重复 | `-P size=4K -P seed=42` |
-| `--body` | 整个 JSON 请求体：直接写、`@file` 或 `-`（stdin） | `--body @request.json` |
-
-同一个字段设置了多次时，专门的选项优先于 `-P`，`-P` 优先于 `--body`。
-
-`-P` 的值能解析成 JSON 时按 JSON 处理，所以 `n=2` 是数字，`watermark=false` 是布尔值。带点的字段名会生成嵌套对象：`-P provider.options.minimax.emotion=happy`。
-
-## 使用输入图片
-
-图生图、图生视频、图生 3D 模型用 `--image` 传入图片，可以是 URL 或本地文件。需要多张图时重复使用：
+模型总是写成 `provider:model`：
 
 ```sh
-vibetoken image create -m bytedance/seedream-4.0-edit "make it watercolor" --image ./photo.jpg
+imgplug image -m vibetoken:bytedance/seedream-5.0-flash "a fox"
+imgplug image -m grsai:nano-banana-2.1 "a fox"
+```
+
+model 部分是厂商自己的 id。运行 `imgplug provider default <name>` 之后，`-m` 可以只写模型：
+
+```sh
+imgplug provider default vibetoken
+imgplug image -m bytedance/seedream-5.0-flash "a fox"
+```
+
+## 查找模型
+
+```sh
+imgplug models list                                   # every installed provider
+imgplug models list --provider grsai --kind image     # one provider, one kind
+```
+
+类型有 `image`、`video` 和 `speech`。
+
+## 模型接受哪些参数
+
+```sh
+imgplug models show vibetoken:bytedance/seedance-2-t2v
+```
+
+```text
+model:  vibetoken:bytedance/seedance-2-t2v
+kind:   video
+api:    generations
+
+FLAG          VALUES
+--aspect      adaptive, 21:9, 16:9, 4:3, 1:1, 3:4, 9:16
+--audio       any
+--duration    4 to 15
+--resolution  480p, 720p, 1080p
+```
+
+这个模型只能用列出的参数。`any` 表示任何类型正确的值；`4 to 15` 这样的范围包含两端。
+
+## 发送前检查
+
+模型没有列出的参数，或者不在取值列表中的值，会立即报错，退出码为 2，不会发送请求，也不会扣费：
+
+```text
+$ imgplug video -m laozhang:MiniMax-H3 "a cat" --resolution 1080p
+error: laozhang:MiniMax-H3: --resolution 1080p is not supported; use one of: 768p, 2k
+```
+
+取值匹配不区分大小写。如果模型的写法不同，比如 `720P`，你仍然写 `720p`；imgplug 会按模型的写法发送。
+
+## 模型列表从哪里来
+
+插件要么在文件中列出模型，要么从厂商的 API 读取。VibeToken 插件会在第一次需要时，从 API 读取模型列表和每个模型的参数 schema。
+
+从 API 读取的列表和参数会缓存一天。想更早看到新模型：
+
+```sh
+imgplug models refresh            # every provider
+imgplug models refresh vibetoken
 ```

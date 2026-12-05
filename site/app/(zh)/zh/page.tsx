@@ -8,7 +8,7 @@ export const metadata = pageMetadata("zh", "/", l.meta.title, l.meta.description
 const jsonLd = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
-  name: "vibetoken-cli",
+  name: "imgplug",
   description: l.meta.description,
   url: site + localePath("zh", "/"),
   image: site + "/og.jpg",

@@ -2,47 +2,57 @@
 
 [English](../quickstart.md)
 
-从安装好到生成第一张图，大约一分钟。你需要先[安装](../../README.zh-CN.md#安装) `vibetoken`，并有一个 VibeToken 账号。
+从安装到生成第一张图，只需要四条命令。本页使用 VibeToken provider；其他 provider 的用法完全相同。
 
-## 1. 登录
-
-在 <https://vibetoken.cn/api-key> 创建 API key，然后保存：
+## 1. 安装
 
 ```sh
-vibetoken auth login
+curl -fsSL https://vt-cli.lutaonan.com/install.sh | bash
 ```
 
-按提示粘贴 key。它会存进系统钥匙串，只需要做一次。CI 等其他方式见[认证](authentication.md)。
+Windows 以及其他安装方式，见[安装](installation.md)。
 
-## 2. 选一个模型
+## 2. 添加 provider
 
-```console
-$ vibetoken models list --modality image
-ID                                 MODALITY  PROVIDER   PRICE (CNY)
-bytedance/seedream-4.0             image     ByteDance  0.2000 / generation
-bytedance/seedream-5.0-flash       image     ByteDance  0.1200 / generation
-…
+imgplug 本身不认识任何厂商，由 provider 插件告诉它如何调用某一家。安装官方的 VibeToken 插件：
+
+```sh
+imgplug provider add vibetoken
 ```
 
-`ID` 那一列就是传给 `-m` 的值。
+其他官方插件有 `routerbase`、`grsai` 和 `laozhang`。你也可以从文件或 URL 安装插件，见[使用 provider](providers.md)。
 
-## 3. 生成
+## 3. 保存 API key
 
-```console
-$ vibetoken image create -m bytedance/seedream-5.0-flash "a red apple on a white table" --dir ./out
-  success 9s
-saved out/88f86396-34fa-4641-9b25-3905f452ec1a-0.jpg
-id:      88f86396-34fa-4641-9b25-3905f452ec1a
-status:  success
-model:   bytedance/seedream-5.0-flash
-cost:    0.084
-https://vibetoken-media.oss-cn-beijing.aliyuncs.com/…/0.jpg  -> out/88f86396-…-0.jpg
+```sh
+imgplug provider login vibetoken
 ```
 
-这条命令会提交任务、等它完成，再把结果下载到 `./out`。
+在隐藏输入的提示符中粘贴 key。它会存进系统钥匙串，每个 provider 一条。在 CI 中，改为设置 `IMGPLUG_VIBETOKEN_KEY`，见[认证](authentication.md)。
+
+## 4. 生成
+
+```sh
+imgplug image -m vibetoken:bytedance/seedream-5.0-flash "a red apple on a white table" --aspect 1:1 -o out/
+```
+
+`-m` 指定 provider 和模型，中间用冒号分隔。imgplug 提交 task，等待它完成，然后把图片保存到 `out/`：
+
+```text
+submitted image task 272c496cf2cc (remote id 5d3d823c-…)
+272c496cf2cc: succeeded after 13s
+saved out/272c496cf2cc.jpg
+task:       272c496cf2cc
+provider:   vibetoken
+model:      bytedance/seedream-5.0-flash
+status:     succeeded
+cost:       0.084 CNY
+out/272c496cf2cc.jpg
+```
 
 ## 下一步
 
-- [模型与参数](models.md)：设置尺寸、比例、时长，以及模型支持的任何参数。
-- [生成](generating.md)：视频、3D、语音，以及要跑几分钟的任务。
-- [AI agent 与脚本](ai-agents.md)：JSON 输出、退出码和安全重试。
+- 查找模型，并查看每个模型接受哪些参数：先运行 `imgplug models list`，再运行 `imgplug models show <provider>:<model>`。见[模型与参数](models.md)。
+- 换一个 provider，其他什么都不用改：`-m grsai:nano-banana-2.1`。
+- 生成视频和语音：[视频](video.md)、[语音](speech.md)。
+- 接入一家还没有插件的厂商：[编写 provider](writing-providers.md)。

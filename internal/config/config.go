@@ -1,5 +1,5 @@
-// Package config loads and saves the CLI's settings and resolves them
-// against environment variables.
+// Package config holds the CLI's settings, installed provider files,
+// credentials, and task records.
 package config
 
 import (
@@ -10,69 +10,31 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/zalando/go-keyring"
+
+	"github.com/djyde/vibetoken-cli/internal/gen"
 )
 
-// Environment variables that override the config file.
-const (
-	EnvAPIKey    = "VIBETOKEN_API_KEY"
-	EnvBaseURL   = "VIBETOKEN_BASE_URL"
-	EnvOutput    = "VIBETOKEN_OUTPUT"
-	EnvConfigDir = "VIBETOKEN_CONFIG_DIR"
-)
+// EnvConfigDir overrides the configuration directory.
+const EnvConfigDir = "IMGPLUG_CONFIG_DIR"
 
-// DefaultBaseURL is the VibeToken API origin.
-const DefaultBaseURL = "https://vibetoken.cn"
+// App is the program name, used for directories and the keychain entry.
+const App = "imgplug"
 
-// Config is the on-disk configuration. Every field is optional.
+// Config is config.json. Every field is optional.
 type Config struct {
-	APIKey  string `json:"api_key,omitempty"`
-	BaseURL string `json:"base_url,omitempty"`
-	Output  string `json:"output,omitempty"`
+	DefaultProvider string `json:"default_provider,omitempty"`
+	// Hosts picks a provider's alternative host by name.
+	Hosts map[string]string `json:"hosts,omitempty"`
+	// Keys holds API keys when no system keychain is available.
+	Keys map[string]string `json:"keys,omitempty"`
 }
 
-// Keys lists the settable keys in a stable order.
-var Keys = []string{"api_key", "base_url", "output"}
-
-// SecretKeys are masked when printed.
-var SecretKeys = map[string]bool{"api_key": true}
-
-func (c *Config) field(key string) (*string, error) {
-	switch key {
-	case "api_key":
-		return &c.APIKey, nil
-	case "base_url":
-		return &c.BaseURL, nil
-	case "output":
-		return &c.Output, nil
-	}
-	keys := append([]string(nil), Keys...)
-	sort.Strings(keys)
-	return nil, fmt.Errorf("unknown config key %q (valid keys: %v)", key, keys)
-}
-
-// Get returns the value stored for key.
-func (c *Config) Get(key string) (string, error) {
-	p, err := c.field(key)
-	if err != nil {
-		return "", err
-	}
-	return *p, nil
-}
-
-// Set stores value for key. An empty value clears it.
-func (c *Config) Set(key, value string) error {
-	p, err := c.field(key)
-	if err != nil {
-		return err
-	}
-	if key == "output" && value != "" && value != "text" && value != "json" {
-		return fmt.Errorf("output must be text or json, got %q", value)
-	}
-	*p = value
-	return nil
-}
-
-// Dir returns the directory holding config.json.
+// Dir is the configuration directory.
 func Dir() (string, error) {
 	if d := os.Getenv(EnvConfigDir); d != "" {
 		return d, nil
@@ -81,19 +43,39 @@ func Dir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "vibetoken"), nil
+	return filepath.Join(base, App), nil
 }
 
-// Path returns the config file path.
-func Path() (string, error) {
+func sub(name string) (string, error) {
 	d, err := Dir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(d, "config.json"), nil
+	return filepath.Join(d, name), nil
 }
 
-// Load reads the config file. A missing file yields an empty config.
+// ProvidersDir holds installed provider files.
+func ProvidersDir() (string, error) { return sub("providers") }
+
+// TasksDir holds one JSON record per task.
+func TasksDir() (string, error) { return sub("tasks") }
+
+// CacheDir holds a provider's catalog cache.
+func CacheDir(provider string) (string, error) {
+	if os.Getenv(EnvConfigDir) != "" {
+		return sub(filepath.Join("cache", provider))
+	}
+	base, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, App, provider), nil
+}
+
+// Path is the config file.
+func Path() (string, error) { return sub("config.json") }
+
+// Load reads the config file. A missing file is an empty config.
 func Load() (*Config, error) {
 	p, err := Path()
 	if err != nil {
@@ -113,70 +95,158 @@ func Load() (*Config, error) {
 	return &c, nil
 }
 
-// Save writes the config file with owner-only permissions, since it holds keys.
+// Save writes the config file, readable only by the owner since it may hold keys.
 func (c *Config) Save() error {
 	p, err := Path()
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
+	return writeFile(p, append(b, '\n'))
+}
+
+func writeFile(p string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, p)
 }
 
-// Resolved holds effective settings after applying env overrides.
-type Resolved struct {
-	APIKey       string
-	APIKeySource string // SourceEnv, SourceKeyring, SourceFile, or ""
-	BaseURL      string
-	Output       string
+// Key sources.
+const (
+	SourceFlag    = "flag"
+	SourceEnv     = "env"
+	SourceKeyring = "keyring"
+	SourceFile    = "file"
+)
+
+// KeyEnv is the environment variable for a provider's key, such as
+// IMGPLUG_MY_PROVIDER_KEY.
+func KeyEnv(provider string) string {
+	return "IMGPLUG_" + strings.ToUpper(strings.ReplaceAll(provider, "-", "_")) + "_KEY"
 }
 
-// Resolve applies environment variables over stored settings. The API key
-// comes from $VIBETOKEN_API_KEY, then the OS keyring, then the config file.
-func (c *Config) Resolve() Resolved {
-	pick := func(env, file string) string {
-		if v := os.Getenv(env); v != "" {
-			return v
-		}
-		return file
+// Key finds a provider's API key: $IMGPLUG_<NAME>_KEY, then extraEnv (the
+// provider file's auth.env), then the keychain, then the config file.
+func (c *Config) Key(provider, extraEnv string) (key, source string) {
+	if k := os.Getenv(KeyEnv(provider)); k != "" {
+		return k, SourceEnv
 	}
-	r := Resolved{
-		BaseURL: pick(EnvBaseURL, c.BaseURL),
-		Output:  pick(EnvOutput, c.Output),
-	}
-	switch {
-	case os.Getenv(EnvAPIKey) != "":
-		r.APIKey, r.APIKeySource = os.Getenv(EnvAPIKey), SourceEnv
-	default:
-		if k := KeyringGet(); k != "" {
-			r.APIKey, r.APIKeySource = k, SourceKeyring
-		} else if c.APIKey != "" {
-			r.APIKey, r.APIKeySource = c.APIKey, SourceFile
+	if extraEnv != "" {
+		if k := os.Getenv(extraEnv); k != "" {
+			return k, SourceEnv
 		}
 	}
-	if r.BaseURL == "" {
-		r.BaseURL = DefaultBaseURL
+	if k, err := keyring.Get(App, provider); err == nil && k != "" {
+		return k, SourceKeyring
 	}
-	return r
+	if k := c.Keys[provider]; k != "" {
+		return k, SourceFile
+	}
+	return "", ""
 }
 
-// Mask hides all but the start and end of a secret.
-func Mask(s string) string {
-	if s == "" {
-		return ""
+// SaveKey stores a key in the keychain, or in the config file when
+// toFile is set or no keychain works. It returns where the key went.
+func (c *Config) SaveKey(provider, key string, toFile bool) (string, error) {
+	if !toFile {
+		if err := keyring.Set(App, provider, key); err == nil {
+			if _, ok := c.Keys[provider]; ok {
+				delete(c.Keys, provider)
+				if err := c.Save(); err != nil {
+					return "", err
+				}
+			}
+			return SourceKeyring, nil
+		}
 	}
-	if len(s) <= 14 {
-		return "****"
+	if c.Keys == nil {
+		c.Keys = map[string]string{}
 	}
-	return s[:10] + "…" + s[len(s)-4:]
+	c.Keys[provider] = key
+	if err := c.Save(); err != nil {
+		return "", err
+	}
+	_ = keyring.Delete(App, provider)
+	return SourceFile, nil
+}
+
+// DeleteKey removes a provider's stored key from both stores.
+func (c *Config) DeleteKey(provider string) error {
+	if err := keyring.Delete(App, provider); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		return err
+	}
+	if _, ok := c.Keys[provider]; ok {
+		delete(c.Keys, provider)
+		return c.Save()
+	}
+	return nil
+}
+
+// NewTaskID returns a new local task id.
+func NewTaskID() string { return strings.ReplaceAll(uuid.NewString(), "-", "")[:12] }
+
+// SaveTask writes a task record.
+func SaveTask(t *gen.Task) error {
+	d, err := TasksDir()
+	if err != nil {
+		return err
+	}
+	t.Updated = time.Now().UTC()
+	b, err := json.MarshalIndent(t, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFile(filepath.Join(d, t.ID+".json"), append(b, '\n'))
+}
+
+// LoadTask reads a task record by local id.
+func LoadTask(id string) (*gen.Task, error) {
+	d, err := TasksDir()
+	if err != nil {
+		return nil, err
+	}
+	if strings.ContainsAny(id, `/\.`) {
+		return nil, gen.Usagef("invalid task id %q", id)
+	}
+	b, err := os.ReadFile(filepath.Join(d, id+".json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, gen.Usagef("no task %q; see `%s task list`", id, App)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var t gen.Task
+	if err := json.Unmarshal(b, &t); err != nil {
+		return nil, fmt.Errorf("task %s: %w", id, err)
+	}
+	return &t, nil
+}
+
+// ListTasks returns task records, newest first.
+func ListTasks() ([]*gen.Task, error) {
+	d, err := TasksDir()
+	if err != nil {
+		return nil, err
+	}
+	files, err := filepath.Glob(filepath.Join(d, "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	var tasks []*gen.Task
+	for _, f := range files {
+		t, err := LoadTask(strings.TrimSuffix(filepath.Base(f), ".json"))
+		if err == nil {
+			tasks = append(tasks, t)
+		}
+	}
+	sort.Slice(tasks, func(i, j int) bool { return tasks[i].Created.After(tasks[j].Created) })
+	return tasks, nil
 }

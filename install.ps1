@@ -1,13 +1,13 @@
-# Install the vibetoken CLI on Windows from GitHub Releases.
+# Install the imgplug CLI on Windows from GitHub Releases.
 #
 #   irm https://vt-cli.lutaonan.com/install.ps1 | iex
 #
 # Environment:
-#   VIBETOKEN_VERSION      release tag to install, such as v0.1.0 (default: latest)
-#   VIBETOKEN_INSTALL_DIR  where to put vibetoken.exe
-#                          (default: %LOCALAPPDATA%\Programs\vibetoken)
-#   VIBETOKEN_DOWNLOAD_URL base URL holding the release files, for a mirror
-#                          (default: the GitHub release for VIBETOKEN_VERSION)
+#   IMGPLUG_VERSION      release tag to install, such as v0.1.0 (default: latest)
+#   IMGPLUG_INSTALL_DIR  where to put imgplug.exe
+#                          (default: %LOCALAPPDATA%\Programs\imgplug)
+#   IMGPLUG_DOWNLOAD_URL base URL holding the release files, for a mirror
+#                          (default: the GitHub release for IMGPLUG_VERSION)
 #
 # The archive's SHA-256 is checked against the release's checksums.txt, and
 # the install directory is added to the user's PATH once.
@@ -23,8 +23,8 @@
 	[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 	$repo = 'djyde/vibetoken-cli'
-	$version = if ($env:VIBETOKEN_VERSION) { $env:VIBETOKEN_VERSION } else { 'latest' }
-	$dir = if ($env:VIBETOKEN_INSTALL_DIR) { $env:VIBETOKEN_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\vibetoken' }
+	$version = if ($env:IMGPLUG_VERSION) { $env:IMGPLUG_VERSION } else { 'latest' }
+	$dir = if ($env:IMGPLUG_INSTALL_DIR) { $env:IMGPLUG_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\imgplug' }
 
 	# The OS architecture, not the process's: x64 PowerShell on an ARM PC
 	# runs emulated and reports AMD64 in PROCESSOR_ARCHITECTURE.
@@ -35,10 +35,10 @@
 		default { throw "unsupported CPU architecture: $osArch" }
 	}
 
-	$base = if ($env:VIBETOKEN_DOWNLOAD_URL) { $env:VIBETOKEN_DOWNLOAD_URL.TrimEnd('/') }
+	$base = if ($env:IMGPLUG_DOWNLOAD_URL) { $env:IMGPLUG_DOWNLOAD_URL.TrimEnd('/') }
 	elseif ($version -eq 'latest') { "https://github.com/$repo/releases/latest/download" }
 	else { "https://github.com/$repo/releases/download/$version" }
-	$archive = "vibetoken_windows_$arch.zip"
+	$archive = "imgplug_windows_$arch.zip"
 
 	$tmp = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())
 	New-Item -ItemType Directory $tmp | Out-Null
@@ -57,11 +57,11 @@
 
 		Expand-Archive (Join-Path $tmp $archive) (Join-Path $tmp 'x') -Force
 		New-Item -ItemType Directory -Force $dir | Out-Null
-		Copy-Item (Join-Path $tmp 'x\vibetoken.exe') (Join-Path $dir 'vibetoken.exe') -Force
+		Copy-Item (Join-Path $tmp 'x\imgplug.exe') (Join-Path $dir 'imgplug.exe') -Force
 	} finally {
 		Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 	}
-	$exe = Join-Path $dir 'vibetoken.exe'
+	$exe = Join-Path $dir 'imgplug.exe'
 	Write-Host "Installed $(& $exe version)"
 
 	# Read and write the user PATH in the registry as stored: through
@@ -76,8 +76,8 @@
 		# Setting a variable through [Environment] tells running programs,
 		# such as Explorer, that the environment changed; this one is removed
 		# right away.
-		[Environment]::SetEnvironmentVariable('VIBETOKEN_INSTALLER', '1', 'User')
-		[Environment]::SetEnvironmentVariable('VIBETOKEN_INSTALLER', $null, 'User')
+		[Environment]::SetEnvironmentVariable('IMGPLUG_INSTALLER', '1', 'User')
+		[Environment]::SetEnvironmentVariable('IMGPLUG_INSTALLER', $null, 'User')
 		Write-Host "Added $dir to your PATH. Terminals that were already open need a restart."
 	}
 	$key.Close()
@@ -85,5 +85,5 @@
 	if (-not (($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') })) {
 		$env:Path = "$env:Path;$dir"
 	}
-	Write-Host 'Next: vibetoken auth login'
+	Write-Host 'Next: imgplug provider add vibetoken'
 }

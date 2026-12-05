@@ -1,8 +1,10 @@
 // Renders the repository's Markdown docs into site pages at build time, so
-// docs/*.md (and the README's install section) stay the single source.
+// docs/**/*.md stay the single source.
 //
-//   docs/<page>.md        -> /docs/<page>/
-//   docs/zh-CN/<page>.md  -> /zh/docs/<page>/
+//   docs/index.md                 -> /docs/
+//   docs/<page>.md                -> /docs/<page>/
+//   docs/commands/<command>.md    -> /docs/commands/<command>/
+//   docs/zh-CN/...                -> /zh/docs/...
 import fs from "node:fs";
 import path from "node:path";
 import MarkdownIt from "markdown-it";
@@ -13,26 +15,36 @@ import { type Lang, langs } from "./i18n";
 const repo = path.resolve(process.cwd(), "..");
 const github = "https://github.com/djyde/vibetoken-cli/blob/main/";
 
-type Source = { file: string; section?: string; title?: string };
-
-// Sidebar order. `section` takes one "## " section of a file instead of the
-// whole file.
-const pages: { slug: string; en: Source; zh: Source }[] = [
-  {
-    slug: "installation",
-    en: { file: "README.md", section: "Install", title: "Installation" },
-    zh: { file: "README.zh-CN.md", section: "安装", title: "安装" },
-  },
-  { slug: "quickstart", en: { file: "docs/quickstart.md" }, zh: { file: "docs/zh-CN/quickstart.md" } },
-  { slug: "authentication", en: { file: "docs/authentication.md" }, zh: { file: "docs/zh-CN/authentication.md" } },
-  { slug: "models", en: { file: "docs/models.md" }, zh: { file: "docs/zh-CN/models.md" } },
-  { slug: "generating", en: { file: "docs/generating.md" }, zh: { file: "docs/zh-CN/generating.md" } },
-  { slug: "billing", en: { file: "docs/billing.md" }, zh: { file: "docs/zh-CN/billing.md" } },
-  { slug: "ai-agents", en: { file: "docs/ai-agents.md" }, zh: { file: "docs/zh-CN/ai-agents.md" } },
-  { slug: "reference", en: { file: "docs/reference.md" }, zh: { file: "docs/zh-CN/reference.md" } },
+// Sidebar order, in groups. The file is docs/<file>.md, or docs/<slug>.md
+// when file is not given. The home page has the empty slug and no group.
+export type Group = "start" | "concepts" | "guides" | "plugins" | "commands" | "resources";
+const pages: { slug: string; group?: Group; file?: string }[] = [
+  { slug: "", file: "index" },
+  { slug: "introduction", group: "start" },
+  { slug: "installation", group: "start" },
+  { slug: "authentication", group: "start" },
+  { slug: "quickstart", group: "start" },
+  { slug: "how-it-works", group: "concepts" },
+  { slug: "models", group: "concepts" },
+  { slug: "tasks", group: "concepts" },
+  { slug: "output", group: "concepts" },
+  { slug: "images", group: "guides" },
+  { slug: "video", group: "guides" },
+  { slug: "speech", group: "guides" },
+  { slug: "ai-agents", group: "guides" },
+  { slug: "ci", group: "guides" },
+  { slug: "providers", group: "plugins" },
+  { slug: "writing-providers", group: "plugins" },
+  { slug: "provider-reference", group: "plugins" },
+  { slug: "commands", group: "commands", file: "commands/overview" },
+  ...["image", "video", "speech", "provider", "models", "task", "balance"].map((c) => ({ slug: `commands/${c}`, group: "commands" as Group })),
+  { slug: "faq", group: "resources" },
+  { slug: "troubleshooting", group: "resources" },
 ];
 
 export const docSlugs = pages.map((p) => p.slug);
+export const docHref = (lang: Lang, slug: string) => langs[lang].docsBase + (slug ? slug + "/" : "");
+const docFile = (lang: Lang, p: (typeof pages)[number]) => path.join(repo, "docs", lang === "zh" ? "zh-CN" : "", (p.file ?? p.slug) + ".md");
 
 const slugify = (s: string) =>
   s
@@ -41,17 +53,9 @@ const slugify = (s: string) =>
     .replace(/[^\p{L}\p{N}]+/gu, "-")
     .replace(/^-|-$/g, "");
 
-// Every source file a page comes from, mapped to its URL, for link rewriting.
-// A page made from one section is also keyed by "file#section", since a link
-// to that section lands on the page itself.
+// Every source file, mapped to its URL, for link rewriting.
 const urls = new Map<string, string>();
-for (const p of pages) {
-  for (const lang of ["en", "zh"] as const) {
-    const { file, section } = p[lang];
-    const url = langs[lang].docsBase + p.slug + "/";
-    urls.set(path.join(repo, file) + (section ? "#" + slugify(section) : ""), url);
-  }
-}
+for (const p of pages) for (const lang of ["en", "zh"] as const) urls.set(docFile(lang, p), docHref(lang, p.slug));
 
 const md = new MarkdownIt({
   html: false,
@@ -65,8 +69,6 @@ function resolveLink(href: string, fromFile: string): string {
   if (/^[a-z]+:|^#|^\//i.test(href)) return href;
   const [file, hash] = href.split("#");
   const abs = path.resolve(path.dirname(fromFile), file);
-  const section = hash && urls.get(abs + "#" + slugify(decodeURIComponent(hash)));
-  if (section) return section;
   const url = urls.get(abs) ?? github + path.relative(repo, abs);
   return url + (hash ? "#" + hash : "");
 }
@@ -80,24 +82,19 @@ const linkOpen: Rule = (tokens, i, opts, env, self) => {
 };
 md.renderer.rules.link_open = linkOpen;
 
-function source(spec: Source): string {
-  let text = fs.readFileSync(path.join(repo, spec.file), "utf8");
-  if (spec.section) {
-    const start = text.indexOf(`\n## ${spec.section}\n`);
-    if (start < 0) throw new Error(`no "## ${spec.section}" section in ${spec.file}`);
-    const rest = text.slice(start + 1);
-    const end = rest.indexOf("\n## ", 1);
-    text = `# ${spec.title}\n` + (end < 0 ? rest : rest.slice(0, end)).replace(/^## .*\n/, "").replace(/^### /gm, "## ");
-  }
+function source(file: string): string {
   // The header has a language switch; drop the one at the top of each doc.
-  return text.replace(/^\[(中文|English)\]\([^)]*\)\n+/m, "");
+  return fs.readFileSync(file, "utf8").replace(/^\[(中文|English)\]\([^)]*\)\n+/m, "");
 }
 
-export type DocLink = { slug: string; title: string };
-export type Doc = DocLink & { lead?: string; html: string; toc: { id: string; title: string }[] };
+export type DocLink = { slug: string; title: string; group: Group };
+export type Doc = { slug: string; title: string; lead?: string; html: string; toc: { id: string; title: string }[] };
 
+const titleOf = (text: string) => text.match(/^# (.+)$/m)![1];
+
+// The sidebar: every page but the home page.
 export function docNav(lang: Lang): DocLink[] {
-  return pages.map((p) => ({ slug: p.slug, title: p[lang].title ?? source(p[lang]).match(/^# (.+)$/m)![1] }));
+  return pages.flatMap((p) => (p.group ? [{ slug: p.slug, group: p.group, title: titleOf(source(docFile(lang, p))) }] : []));
 }
 
 // Every doc page in one language as a single Markdown file, in sidebar order,
@@ -105,12 +102,12 @@ export function docNav(lang: Lang): DocLink[] {
 export function allDocsMarkdown(lang: Lang, site: string): string {
   return pages
     .map((p) => {
-      const file = path.join(repo, p[lang].file);
-      const text = source(p[lang]).replace(/\]\(([^)\s]+)\)/g, (_, href: string) => {
+      const file = docFile(lang, p);
+      const text = source(file).replace(/\]\(([^)\s]+)\)/g, (_, href: string) => {
         const url = resolveLink(href, file);
         return `](${url.startsWith("/") ? site + url : url})`;
       });
-      return `<!-- ${site}${langs[lang].docsBase}${p.slug}/ -->\n${text.trim()}\n`;
+      return `<!-- ${site}${docHref(lang, p.slug)} -->\n${text.trim()}\n`;
     })
     .join("\n");
 }
@@ -118,16 +115,17 @@ export function allDocsMarkdown(lang: Lang, site: string): string {
 export function getDoc(lang: Lang, slug: string): Doc {
   const page = pages.find((p) => p.slug === slug);
   if (!page) throw new Error(`unknown doc ${slug}`);
-  const spec = page[lang];
-  let text = source(spec);
+  const file = docFile(lang, page);
+  let text = source(file);
   // The page header renders the title and the first paragraph, as Arc docs do.
-  const title = text.match(/^# (.+)$/m)![1];
+  const title = titleOf(text);
   text = text.replace(/^# .+\n+/m, "");
   const leadMatch = text.match(/^(?!#|```|[-*>|]|\d+\.)(.+(?:\n(?!\n).+)*)\n\n/);
-  const env = { file: path.join(repo, spec.file) };
+  const env = { file };
   const lead = leadMatch ? md.renderInline(leadMatch[1], env) : undefined;
   if (leadMatch) text = text.slice(leadMatch[0].length);
   const html = md.render(text, env);
   const toc = [...html.matchAll(/<h2 id="([^"]+)"[^>]*>([\s\S]*?)<\/h2>/g)].map((m) => ({ id: m[1], title: m[2].replace(/<[^>]+>/g, "").replace(/&amp;/g, "&") }));
   return { slug, title, lead, html, toc };
 }
+

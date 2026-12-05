@@ -3,7 +3,7 @@
 // Two scenes side by side, each playing its own loop while it is on screen:
 //   terminal: a person runs the CLI, then opens the image it saved.
 //   chat:     an AI agent gets two photos and calls the CLI with both as
-//             reference images (-i is repeatable).
+//             reference images (--ref is repeatable).
 // Phones show one scene at a time with a switcher. The first render is each
 // scene's end state, and with reduced motion nothing plays.
 import { Check, LoaderCircle, SquareTerminal } from "lucide-react";
@@ -17,7 +17,7 @@ type DemoCopy = Copy["demo"];
 type Scene = "terminal" | "chat";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const cmdFor = (prompt: string) => `vibetoken image create -m bytedance/seedream-5.0-flash "${prompt}" --dir out`;
+const cmdFor = (prompt: string) => `imgplug image -m vibetoken:bytedance/seedream-5.0-flash "${prompt}" -o out`;
 
 // Runs `play` while the element is on screen and motion is allowed. `play`
 // gets a wait() that throws once the loop should stop.
@@ -43,7 +43,7 @@ function useLoop(play: (wait: (ms: number) => Promise<void>) => Promise<void>) {
 }
 
 export function Showcase({ copy, alts }: { copy: DemoCopy; alts: string[] }) {
-  const [active, setActive] = useState<Scene>("terminal");
+  const [active, setActive] = useState<Scene>("chat");
   return (
     <div className={styles.showcase}>
       <SegmentedControl
@@ -52,24 +52,24 @@ export function Showcase({ copy, alts }: { copy: DemoCopy; alts: string[] }) {
         value={active}
         onValueChange={(v) => setActive(v as Scene)}
         options={[
-          { value: "terminal", label: copy.terminalTab },
           { value: "chat", label: copy.chatTab },
+          { value: "terminal", label: copy.terminalTab },
         ]}
       />
       <div className={styles.scenes}>
-        <figure className={styles.scene} data-off={active !== "terminal" ? "" : undefined}>
-          <figcaption className={styles.caption}>
-            <h3>{copy.terminalTab}</h3>
-            <p>{copy.terminalBody}</p>
-          </figcaption>
-          <Terminal alts={alts} />
-        </figure>
         <figure className={styles.scene} data-off={active !== "chat" ? "" : undefined}>
           <figcaption className={styles.caption}>
             <h3>{copy.chatTab}</h3>
             <p>{copy.chatBody}</p>
           </figcaption>
           <Chat copy={copy} />
+        </figure>
+        <figure className={styles.scene} data-off={active !== "terminal" ? "" : undefined}>
+          <figcaption className={styles.caption}>
+            <h3>{copy.terminalTab}</h3>
+            <p>{copy.terminalBody}</p>
+          </figcaption>
+          <Terminal alts={alts} />
         </figure>
       </div>
     </div>
@@ -114,7 +114,7 @@ function Terminal({ alts }: { alts: string[] }) {
 
   const r = demoRuns[run];
   const cmd = cmdFor(r.prompt);
-  const file = `out/${r.id}-…-0.jpg`;
+  const file = `out/${r.id}.jpg`;
   const done = typed >= cmd.length;
   const saved = tick === r.ticks.length - 1;
   return (
@@ -131,7 +131,7 @@ function Terminal({ alts }: { alts: string[] }) {
         <span className={styles.ps1}>~/shots $ </span>
         {cmd.slice(0, typed)}
         {!done && <span className={styles.caret} />}
-        {done && tick >= 0 && <span className={styles.dim}>{"\n  " + r.ticks[tick]}</span>}
+        {done && tick >= 0 && <span className={styles.dim}>{"\n" + r.ticks.slice(0, tick + 1).join("\n")}</span>}
         {saved && <span className={styles.dim}>{"\nsaved " + file}</span>}
         {saved && (
           <>
@@ -156,7 +156,7 @@ function Terminal({ alts }: { alts: string[] }) {
               <i />
               <i />
             </span>
-            <span>{r.id}-0.jpg</span>
+            <span>{r.id}.jpg</span>
           </div>
           <img src={`/hero/${run + 1}.jpg`} width={720} height={720} alt={alts[run]} />
         </div>
@@ -184,7 +184,7 @@ function ToolCall({ label, command, output, running, status, folded }: { label: 
   );
 }
 
-// Chat steps: 0 nothing, 1 user message, 2 schema call running, 3 done,
+// Chat steps: 0 nothing, 1 user message, 2 models show call running, 3 done,
 // 4 create call running, 5 done, 6 reply text, 7 result image.
 const CHAT_END = 7;
 const chatDelays = [400, 900, 900, 600, 0, 500, 700];
@@ -231,9 +231,9 @@ function Chat({ copy }: { copy: DemoCopy }) {
         )}
         {step >= 2 && (
           <ToolCall
-            label={step < 3 ? copy.running : copy.ran}
-            command="vibetoken models schema bytedance/seedream-5.0-flash-edit"
-            output={step >= 3 ? "image_urls   array  required  max items 10\nprompt       text   required" : undefined}
+            label={step < 3 ? copy.checking : copy.checked}
+            command="imgplug models show vibetoken:bytedance/seedream-5.0-flash-edit"
+            output={step >= 3 ? "--aspect  auto, 1:1, 4:3, 16:9, …\n--ref     up to 10 files" : undefined}
             running={step < 3}
             folded={step >= 4}
           />
@@ -241,8 +241,8 @@ function Chat({ copy }: { copy: DemoCopy }) {
         {step >= 4 && (
           <ToolCall
             label={step < 5 ? copy.running : copy.ran}
-            command={`vibetoken image create -m bytedance/seedream-5.0-flash-edit \\\n  -i living-room.jpg -i sofa.jpg \\\n  "${copy.editPrompt}" --dir out`}
-            output={step >= 5 ? `success ${seconds}s\nsaved out/3c0e51d2-…-0.jpg` : undefined}
+            command={`imgplug image -m vibetoken:bytedance/seedream-5.0-flash-edit \\\n  --ref living-room.jpg --ref sofa.jpg \\\n  "${copy.editPrompt}" -o out`}
+            output={step >= 5 ? `succeeded after ${seconds}s\nsaved out/3c0e51d2a7f9.jpg` : undefined}
             running={step < 5}
             status={step < 5 ? `${seconds}s` : undefined}
             folded={step >= 6}

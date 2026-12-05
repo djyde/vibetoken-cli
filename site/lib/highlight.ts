@@ -3,7 +3,7 @@
 import { createHighlighter } from "shiki";
 
 const themes = { light: "github-light", dark: "github-dark" };
-const langs = ["shellscript", "powershell", "json"];
+const langs = ["shellscript", "powershell", "json", "toml", "markdown"];
 const highlighter = await createHighlighter({ themes: Object.values(themes), langs });
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
